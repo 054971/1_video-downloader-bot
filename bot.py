@@ -27,4 +27,4 @@ def download_video(message):
     except:
         bot.send_message(message.chat.id, "❌ رابط غير صالح أو حدث خطأ. جرّب رابط آخر.")
 
-bot.polling()
+bot.polling() 
