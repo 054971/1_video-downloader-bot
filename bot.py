@@ -6,7 +6,7 @@ import logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-TOKEN = os.getenv("TOKEN")  # خليه في Environment variables (Render/Railway)
+TOKEN = os.getenv("TOKEN")  #  "8299021609:AAFUqShx6WcWGd-Z25dd1P_CRcv0HwL0xBU"خليه في Environment variables (Render/Railway)
 if not TOKEN:
     logger.error("TOKEN not found in environment variables.")
 bot = telebot.TeleBot(TOKEN, parse_mode=None)
