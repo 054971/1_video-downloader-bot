@@ -1,86 +1,107 @@
 import os
 import telebot
 import requests
-from urllib.parse import quote_plus
+import logging
 
-# استخدم TOKEN من متغير البيئة
-TOKEN = os.getenv("TOKEN") or os.getenv("BOT_TOKEN") or "8299021609:AAFUqShx6WcWGd-Z25dd1P_CRcv0HwL0xBU"
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+TOKEN = os.getenv("TOKEN")  # خليه في Environment variables (Render/Railway)
+if not TOKEN:
+    logger.error("TOKEN not found in environment variables.")
 bot = telebot.TeleBot(TOKEN, parse_mode=None)
 
-# دالة لتوسيع الرابط إذا كان مختصراً (يتبع إعادة التوجيه)
-def expand_url(url, timeout=10):
-    try:
-        # نستخدم GET لأن بعض المواقع تحتاج GET ليعيد توجيه إلى الرابط الحقيقي
-        r = requests.get(url, allow_redirects=True, timeout=timeout, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-        })
-        return r.url  # هذا هو الرابط النهائي بعد كل الـ redirects
-    except Exception as e:
-        print("expand_url error:", e)
-        return None
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+}
 
-# دالة لتحميل الفيديو باستخدام API خارجي (مثل giftedapis أو أي API تعمل معه)
-def get_video_url_from_api(final_url):
+def expand_url(url: str, timeout=10) -> str:
+    """
+    يحاول توسيع الروابط المختصرة عبر تتبع Redirects.
+    يعيد الرابط النهائي إن نجح، أو نفس الرابط لو لم يتغيّر.
+    """
     try:
-        # **إذا عندك API أفضل ضع هنا رابط ال API الخاص بك**
-        # مثال يستخدم نفس API السابق (قد تحتاج استبداله إذا لا يعمل)
-        api = f"https://api.giftedapis.com/api/download?url={quote_plus(final_url)}"
-        r = requests.get(api, timeout=20)
+        # استخدم HEAD أولًا لأنّه أخف، ثم GET إذا لم يسفر عن النتيجة
+        r = requests.head(url, allow_redirects=True, timeout=timeout, headers=HEADERS)
+        final = r.url if r.status_code < 400 else None
+        if final and final != url:
+            logger.info(f"Expanded by HEAD: {url} -> {final}")
+            return final
+        # تجربة GET كخطة احتياطية
+        r2 = requests.get(url, allow_redirects=True, timeout=timeout, headers=HEADERS)
+        final2 = r2.url
+        logger.info(f"Expanded by GET: {url} -> {final2}")
+        return final2 or url
+    except Exception as e:
+        logger.warning(f"expand_url failed for {url}: {e}")
+        return url
+
+def try_extract_video(expanded_url: str):
+    """
+    يحاول استخراج رابط الفيديو باستخدام API (نفس الAPI المستخدم سابقاً).
+    إن فشل يمكن توسيعها لاحقاً لتجربة APIs أخرى.
+    تُعيد dict أو None.
+    """
+    # هنا نقوم باستدعاء الـ API الذي تستخدمه؛ إذا لم يعمل يمكنك تغييره
+    api = f"https://api.giftedapis.com/api/download?url={expanded_url}"
+    try:
+        r = requests.get(api, timeout=15, headers=HEADERS)
+        r.raise_for_status()
         data = r.json()
-        # توقع أن تكون البنية: {"result": {"video": "https://..."}}
+        # التحقق من وجود المفتاح result.video
         if isinstance(data, dict) and data.get("result") and data["result"].get("video"):
-            return data["result"]["video"]
-        print("API response:", data)
+            return data["result"]
+        logger.info(f"API returned but no video key: {data}")
         return None
     except Exception as e:
-        print("get_video_url_from_api error:", e)
+        logger.warning(f"API request failed: {e}")
         return None
 
 @bot.message_handler(commands=['start'])
-def start_msg(m):
-    bot.reply_to(m, "أرسل رابط فيديو تيك توك أو انستغرام (حتى الروابط المختصرة vm.tiktok.com) وسأحاول تحميله لك بدون علامة مائية.")
+def start(msg):
+    bot.reply_to(msg, "أرسل رابط فيديو من تيك توك أو انستقرام، سأحاول تنزيله بدون علامة مائية.\nمهم: استخدم 'Copy Link' من تطبيق التيك توك للحصول على أفضل نتيجة.")
 
 @bot.message_handler(func=lambda m: True)
-def handle_message(m):
-    text = m.text.strip()
-    chat_id = m.chat.id
+def handle_message(message):
+    url = message.text.strip()
+    chat_id = message.chat.id
 
     bot.send_message(chat_id, "🔎 جاري فحص الرابط...")
+    logger.info(f"Received URL: {url}")
 
-    # 1) تأكيد أنه رابط
-    if not (text.startswith("http://") or text.startswith("https://")):
-        bot.send_message(chat_id, "❌ الرجاء إرسال رابط كاملاً يبدأ بـ http:// أو https://")
-        return
+    # 1) حاول توسيع الروابط المختصرة (vm.tiktok.com - vt.tiktok.com الخ)
+    expanded = expand_url(url)
 
-    # 2) وسّع الرابط إذا لزم
-    final = expand_url(text)
-    if not final:
-        bot.send_message(chat_id, "❌ فشل في توسيع الرابط. جرّب رابط مباشر من تيك توك (Copy Link) أو حاول لاحقًا.")
-        return
-
-    # 3) تأكيد الدومين المدعوم (تكملة: يمكنك إضافة دومينات أخرى إذا لزم)
-    allowed_domains = ["tiktok.com", "vm.tiktok.com", "instagram.com", "www.instagram.com", "youtu.be", "youtube.com"]
-    if not any(d in final for d in allowed_domains):
-        bot.send_message(chat_id, "❌ هذا النوع من الروابط غير مدعوم حالياً. أرسل رابط تيك توك أو انستغرام.")
+    # إن لم يتغير رابط الإدخال وحسبته قصيرًا لكن لم يتم توسيعه فنعطي المستخدم نصيحة
+    if expanded == url and ("vm.tiktok.com" in url or "vt.tiktok.com" in url):
+        bot.send_message(chat_id,
+                         "⚠️ الرابط المختصر استلمناه لكن لم نتمكن من توسيعه آليًا.\n"
+                         "جرّب فتح الرابط في المتصفح ثم استخدم 'Copy Link' من تطبيق TikTok للحصول على الرابط الطويل، ثم أرسله.")
         return
 
     bot.send_message(chat_id, "⬇️ جاري البحث عن رابط التحميل... انتظر قليلاً")
 
-    # 4) اطلب من الـ API رابط الفيديو النهائي
-    video_url = get_video_url_from_api(final)
-    if not video_url:
-        bot.send_message(chat_id, "❌ الرابط غير صالح أو حدث خطأ عند استخراج الفيديو. جرّب رابط آخر (استخدم 'Copy Link' من تطبيق تيك توك).")
-        return
+    # 2) جرّب استخراج الفيديو بواسطة الـ API
+    result = try_extract_video(expanded)
 
-    # 5) إرسال الفيديو (نحاول أولاً إرسال كـ video عن طريق URL)
-    try:
-        bot.send_video(chat_id, video_url)
-    except Exception as e:
-        print("send_video error:", e)
-        # كحل بديل: أرسل الرابط المباشر للفيديو ليحمّله المستخدم بنفسه
-        bot.send_message(chat_id, f"✅ وجدت رابط الفيديو لكن حدث مشكلة في الإرسال التلقائي.\nرابط مباشر: {video_url}")
+    if result and result.get("video"):
+        video_url = result["video"]
+        try:
+            bot.send_message(chat_id, "• جاري إرسال الفيديو، انتظر...")
+            bot.send_video(chat_id, video_url)
+            logger.info(f"Sent video: {video_url}")
+        except Exception as e:
+            logger.error(f"Failed to send video: {e}")
+            bot.send_message(chat_id, "❌ للأسف حصل خطأ عند إرسال الفيديو. جرب رابط آخر.")
+    else:
+        # فشل الاستخراج — حاول نُعيد توجيه المستخدم بطريقة واضحة
+        bot.send_message(chat_id,
+                         "❌ الرابط غير صالح أو حدث خطأ عند استخراج الفيديو.\n"
+                         "نصائح:\n"
+                         "• افتح الفيديو في تطبيق TikTok → اضغط مشاركة → Copy Link ثم أرسله.\n"
+                         "• تأكد أن الرابط يبدأ بـ https://www.tiktok.com/ (ليس vm.tiktok.com).")
+        logger.info(f"Extraction failed for expanded url: {expanded}")
 
-# تشغيل البوت
 if __name__ == "__main__":
-    print("Bot started")
+    logger.info("Bot started (polling)...")
     bot.polling(none_stop=True)
